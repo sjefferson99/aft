@@ -68,6 +68,7 @@ class UserManagement {
     this.canManageUsers = false;
     this.canAssignRoles = false;
     this.canResetPasswords = false;
+    this.canCreateApiTokens = false;
     this.canViewTestUserGuidance = false;
     this.canRemoveTestUser = false;
     this.testUserDetected = false;
@@ -94,6 +95,9 @@ class UserManagement {
     this.canManageUsers = hasUserManage;
     this.canAssignRoles = hasUserRole;
     this.canResetPasswords = hasUserManage && hasAdministratorRole;
+    // Same rule as password resets: user.manage alone can make any account API
+    // only, so minting its tokens needs the administrator role too (#714).
+    this.canCreateApiTokens = hasUserManage && hasAdministratorRole;
     this.canViewTestUserGuidance = hasUserManage || hasUserRole;
     this.canRemoveTestUser = hasUserManage;
     
@@ -501,10 +505,15 @@ class UserManagement {
     const lastLogin = user.last_login_at ? new Date(user.last_login_at).toLocaleDateString() : 'Never';
     const safeUserId = this.escapeHtml(String(user.id));
     const passkeyCount = Number.isInteger(user.passkey_count) ? user.passkey_count : 0;
+    const apiTokenCount = Number.isInteger(user.api_token_count) ? user.api_token_count : 0;
 
     const statusBadge = user.is_active
       ? '<span class="status-badge status-active">Active</span>'
       : '<span class="status-badge status-inactive">Inactive</span>';
+
+    const apiOnlyHelp = user.api_only
+      ? 'Let this account sign in to the web app again, as well as use the API.'
+      : 'For accounts used by scripts and agents. The account can still use the API, but it can’t sign in to the web app, and any web session it has ends. A leaked password then can’t be used to sign in to the web app.';
 
     const accountActions = this.canManageUsers ? `
         ${user.is_active
@@ -518,6 +527,19 @@ class UserManagement {
         ${passkeyCount > 0
           ? `<button class="btn btn-secondary btn-sm" data-action="revoke-passkeys" data-user-id="${safeUserId}">Revoke Passkeys</button>`
           : ''
+        }
+        ${user.api_only && user.is_active && this.canCreateApiTokens
+          ? `<button class="btn btn-secondary btn-sm" data-action="create-api-token" data-user-id="${safeUserId}">Create API Token</button>`
+          : ''
+        }
+        ${apiTokenCount > 0
+          ? `<button class="btn btn-secondary btn-sm" data-action="manage-api-tokens" data-user-id="${safeUserId}">Manage API Tokens</button>`
+          : ''
+        }
+        ${isCurrentUser
+          ? ''
+          : `<button class="btn btn-secondary btn-sm user-api-only-btn" data-action="toggle-api-only" data-user-id="${safeUserId}" aria-pressed="${user.api_only ? 'true' : 'false'}" aria-describedby="api-only-help-${safeUserId}" data-tooltip="${apiOnlyHelp}">${user.api_only ? 'Allow Web Sign-in' : 'Make API Only'}</button>
+            <span class="visually-hidden" id="api-only-help-${safeUserId}">${apiOnlyHelp}</span>`
         }
     ` : '';
 
@@ -533,12 +555,14 @@ class UserManagement {
           <div class="user-name">
             ${this.escapeHtml(displayName)}
             ${statusBadge}
+            ${user.api_only ? '<span class="status-badge user-api-only-badge" tabindex="0" data-tooltip="Can use the API but not sign in to the web app">API only</span>' : ''}
             ${isCurrentUser ? '<span class="status-badge user-you-badge">You</span>' : ''}
           </div>
           <div class="user-email">${this.escapeHtml(user.email)}</div>
           ${user.username ? `<div class="user-meta">Username: ${this.escapeHtml(user.username)}</div>` : ''}
           ${this.canManageUsers ? `<div class="user-meta">Registered: ${createdDate} • Last login: ${lastLogin}</div>` : ''}
           ${passkeyCount > 0 ? `<div class="user-meta">Passkeys: ${passkeyCount}</div>` : ''}
+          ${apiTokenCount > 0 ? `<div class="user-meta">API tokens: ${apiTokenCount}</div>` : ''}
           <div class="user-roles"></div>
         </div>
       </div>
@@ -567,6 +591,21 @@ class UserManagement {
     const revokePasskeysBtn = card.querySelector('[data-action="revoke-passkeys"]');
     if (revokePasskeysBtn) {
       revokePasskeysBtn.addEventListener('click', () => this.handleRevokePasskeys(user));
+    }
+
+    const createTokenBtn = card.querySelector('[data-action="create-api-token"]');
+    if (createTokenBtn) {
+      createTokenBtn.addEventListener('click', () => this.handleCreateApiToken(user));
+    }
+
+    const manageTokensBtn = card.querySelector('[data-action="manage-api-tokens"]');
+    if (manageTokensBtn) {
+      manageTokensBtn.addEventListener('click', () => this.handleManageApiTokens(user));
+    }
+
+    const apiOnlyBtn = card.querySelector('[data-action="toggle-api-only"]');
+    if (apiOnlyBtn) {
+      apiOnlyBtn.addEventListener('click', () => this.handleToggleApiOnly(user));
     }
 
     return card;
@@ -815,6 +854,72 @@ class UserManagement {
         }
       }
     );
+  }
+
+  // API-only accounts can't sign in to make their own tokens (#714).
+  handleCreateApiToken(user) {
+    const displayName = user.display_name || user.username || user.email;
+    window.ApiTokens.openCreateDialog({
+      url: `/api/users/${encodeURIComponent(user.id)}/tokens`,
+      title: 'Create API Token',
+      description: `The token acts as ${displayName}, with their roles.`,
+      onCreated: () => {
+        this.showStatus(`Created an API token for ${displayName}`, 'success');
+        this.loadActiveUsers();
+      }
+    });
+  }
+
+  // Lists one account's tokens so they can be revoked one at a time (#714).
+  handleManageApiTokens(user) {
+    const displayName = user.display_name || user.username || user.email;
+    window.ApiTokens.openManageDialog({
+      userId: user.id,
+      displayName,
+      onClose: async (changed) => {
+        if (!changed) {
+          return;
+        }
+        await this.loadActiveUsers();
+        // The row was rebuilt, so put focus back on its new token button.
+        const row = document.querySelector(`.active-user-card[data-user-id="${CSS.escape(String(user.id))}"]`);
+        const target = row && (row.querySelector('[data-action="manage-api-tokens"]') ||
+          row.querySelector('[data-action="create-api-token"]'));
+        if (target) {
+          target.focus();
+        }
+      }
+    });
+  }
+
+  handleToggleApiOnly(user) {
+    const displayName = user.display_name || user.username || user.email;
+    const makeApiOnly = !user.api_only;
+    const title = makeApiOnly ? 'Make API Only' : 'Allow Web Sign-in';
+    const message = makeApiOnly
+      ? `Make ${displayName} API only? They will be able to use the API but not sign in to the web app, and any web session they have will end.`
+      : `Let ${displayName} sign in to the web app again?`;
+
+    this.showConfirmModal(title, message, async () => {
+      try {
+        const response = await fetch(`/api/users/${user.id}/api-only`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_only: makeApiOnly })
+        });
+        const data = await response.json();
+
+        if (data.success) {
+          this.showStatus(data.message || 'User updated', 'success');
+          await this.loadActiveUsers();
+        } else {
+          throw new Error(data.message || 'Failed to update user');
+        }
+      } catch (error) {
+        console.error('Error updating API-only setting:', error);
+        this.showStatus('Error updating user: ' + error.message, 'error');
+      }
+    });
   }
 
   async handleActivate(user) {

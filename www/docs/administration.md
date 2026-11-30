@@ -60,7 +60,7 @@ Remove or comment out the `nginx` service in `compose.example.yml` before renami
 
 **Instance Settings** in the user menu holds the settings for the whole instance, in tabs. You only see the tabs your permissions allow.
 
-- **Instance Settings**: the default theme, and promoting or demoting global themes
+- **Instance Settings**: the default theme, promoting or demoting global themes, branding, who can use [HTTP Basic auth](#http-basic-auth), and on appliance installs [restarting or shutting down the host](#restarting-or-shutting-down-the-host)
 - **User Management**: one list for accounts and roles, including adding users and approving new registrations
 - **Role Management**: build custom roles from individual permissions
 - **Backup & Restore**: see [Backups](#backups)
@@ -345,6 +345,43 @@ Multi-worker support is unchanged. Socket.IO broadcasts go through Redis, and th
 
 **During a large database restore** with a single worker, other requests can slow to a few seconds while the backup file is read and validated, because that work runs in the same process. Requests return `503` while the database itself is being reloaded, whatever the worker count. The only exception is the progress route the restore page polls, `GET /api/database/restore/progress/<id>`, which doesn't use the database. In testing, a 75 MB restore took about 25 seconds in total.
 
+## Raspberry Pi Zero 2 W
+AFT runs on a Raspberry Pi Zero 2 W (512 MB RAM) with a 64-bit OS, compressed swap and the smaller settings above. The [Raspberry Pi guide](https://github.com/sjefferson99/aft/tree/main/contrib/raspberry-pi) covers the OS setup, an example `.env`, and a compose override that gives the server longer to start on a cold boot. It also has an optional status display for a Pimoroni Inky pHAT, showing the connection URL, AFT health, memory use and board counts, and an optional Wi-Fi hotspot that the Pi starts when no saved network is in range, so clients can still reach AFT. A headless Pi has no clean way to power off, so consider [restarting or shutting down the host](#restarting-or-shutting-down-the-host) from AFT.
+
+## Restarting or shutting down the host
+On a machine that runs only AFT, such as a Raspberry Pi demo box with no keyboard, administrators can restart or shut down the machine from a **Host** section in Instance Settings, without signing in to it with SSH. Pulling the power instead risks the SD card and the database.
+
+**Only turn this on for a host dedicated to AFT.** It powers off the whole machine, including anything else running on it. It's off unless you set it up, and most installs should leave it off.
+
+The server container can't run commands on the host, and stays unprivileged. When asked, it writes `reboot` or `poweroff` to a file in a folder mounted from the host. A small systemd service on the host watches that folder, deletes the file, and then restarts or shuts down. It ignores anything else written there, so the container can only ask for those two things.
+
+### Setting it up
+1. On the host, install the service from [`contrib/host-control`](https://github.com/sjefferson99/aft/tree/main/contrib/host-control), giving it a folder next to your `compose.yml`:
+   ```sh
+   cd contrib/host-control
+   sudo ./install.sh /opt/docker/aft/host-control
+   ```
+   The installer creates the folder, owned by the server container's user (uid 1000), and enables the `aft-host-control.path` unit.
+2. Mount the folder into the server container. In `compose.yml`, or in `compose.override.yaml`:
+   ```yaml
+   services:
+     server:
+       volumes:
+         - ./host-control:/app/host-control
+   ```
+3. Set `HOST_POWER_CONTROL=true` in `.env`, then run `docker compose up -d server`.
+
+The **Host** section only appears when both the setting is on and the folder is mounted and writable. Otherwise the routes return 404.
+
+### Using it
+- Only users with the global **administrator** role see the section or can use it, and they must enter their password. Wrong passwords count toward the same limit as signing in (see [Sign-in rate limits](#sign-in-rate-limits)).
+- **Restart host** and **Shut down host** ask for confirmation. Everyone is disconnected, and there's no warning to other users first. After a shut down, the machine stays off until its power is turned off and on again.
+- Each request is logged with the administrator and their IP address, and every administrator gets a notification.
+- **During a backup or restore** the request waits and goes ahead as soon as it finishes, whether it succeeded or failed. The section shows the waiting request with a **Cancel request** button. A waiting request is dropped after 3 hours, or when the server restarts, so a stuck backup can't restart the host much later.
+- If the section says the host hasn't acted on a request, the host service isn't running. Check it with `systemctl status aft-host-control.path` and `journalctl -u aft-host-control`. Cancelling removes the request.
+
+To remove it, run `sudo ./uninstall.sh` from the same folder, set `HOST_POWER_CONTROL=false` and remove the mount.
+
 ## Sign-in rate limits
 AFT slows down password guessing. After too many failed attempts, further attempts get a "Too many attempts" message until the block ends. Blocks end by themselves, and people who are already signed in aren't affected. A blocked account can still sign in with a passkey. Failed passwords count across sign-in, password changes and adding a passkey, and only failures count. Limits apply to unknown usernames too, so a block doesn't show whether an account exists.
 
@@ -389,6 +426,9 @@ The application includes a multi-user security model with authentication, role-b
 - **Controlled Role Assignment** - Role changes require role-management permissions, with backend checks to prevent unauthorised escalation and invalid global vs board-specific assignments.
 - **Registration and Approval Workflow** - New user registrations are created in a pending state and must be approved by an administrator before login access is granted.
 - **First Admin Initial Setup** - A dedicated setup flow creates the first administrator account, auto-approves it, and completes initial bootstrap for the instance.
+- **API Tokens** - Scripts and agents use personal API tokens, which can be read only and can expire, instead of a password. See [API tokens](#api-tokens).
+- **API-Only Accounts** - Accounts for scripts and agents can be limited to the API. See [API-only accounts](#api-only-accounts).
+- **HTTP Basic Auth Control** - Administrators can limit password-per-request API access to API-only accounts, or turn it off. See [HTTP Basic auth](#http-basic-auth).
 - **User Profile Colours** - Each user is assigned a default avatar/profile colour (RGB hex) on account creation and can update it from the Profile page.
 
 For implementation details and extension guidance:
@@ -401,3 +441,70 @@ For implementation details and extension guidance:
 Everything in AFT is available through the REST API, for integrations and automation. Open **API Docs** in the user menu for the interactive Swagger page, or go to `/api/docs` on your instance.
 
 ![API documentation](../images/docs/api_docs.png)
+
+### API tokens
+
+Scripts and agents should authenticate with a personal API token rather than a password. Send it in every request as:
+
+```
+Authorization: Bearer <token>
+```
+
+A token acts as the account that made it, with the same roles. When a request sends a token, AFT uses only the token, even if the client also has a signed-in session.
+
+People create tokens on their **Profile** page under **API Tokens**. Creating one asks for the current password. Each token has:
+- a **name**, to tell it apart
+- **access**: read and write, or read only. A read-only token can make `GET` requests but nothing that changes data
+- an **expiry** of 30 days, 90 days, a year, or never
+
+The token is shown once, when it's created. AFT stores only a hash of it, so it can't be shown again: if it's lost, revoke it and create another. The Profile page lists each token's first characters, when it was created and when it was last used, so unused or unexpected tokens stand out. **Revoke** stops a token at once.
+
+Tokens keep working when the account's password changes, and stop when the account is deactivated. An account can have up to 20 tokens. A request made with a token can't create more tokens.
+
+Scripts can also create a token with `POST /api/auth/tokens`, using HTTP Basic auth with the account's email or username and password. See `/api/docs` for the fields.
+
+Administrators can see how many tokens each account has in **User Management**. **Manage API Tokens** on the account lists its tokens, with the same details as the Profile page, and revokes them one at a time or all together, for example after a leak. Revoking takes a second click on the same button to confirm.
+
+### API-only accounts
+
+Give each integration its own account and make it API only, so its credentials can't be used to sign in to the web app.
+
+In **User Management**, choose **Make API Only** on the account. It can then use the API but can't sign in with its password or a passkey, and any web session it already has ends at its next request. The account shows an **API only** badge in the user list. Choose **Allow Web Sign-in** to undo it. You can't make your own account API only.
+
+An API-only account can't open its Profile page, so an administrator makes its tokens: choose **Create API Token** on the account in **User Management**. This needs the **administrator** role, like resetting a password, and only works for API-only accounts. HTTP Basic auth with the account's password also still works, but a token is safer: it can be read only, can expire, and can be revoked without changing the password.
+
+### HTTP Basic auth
+
+Scripts can also send an email or username and password with every request (HTTP Basic auth). That skips the sign-in page, so it gives anyone guessing passwords a second way in, and it would get around any protection that only applies to sign-in.
+
+Administrators choose who can use it under **Security** on the **Instance Settings** tab:
+- **All accounts** (the default): every account can use it
+- **API-only accounts**: only [API-only accounts](#api-only-accounts), so integrations keep working while people sign in through the web app
+- **Off**: no account can use it, so scripts need an [API token](#api-tokens)
+
+Refused requests get `401` without the password being checked. The setting also applies to `POST /api/auth/validate`, which Swagger uses to test Basic auth details. Signing in to the web app and API tokens aren't affected. With Basic auth off, a script creates its first token through a signed-in session, or an administrator creates one for an API-only account.
+
+### AI agents (MCP)
+
+[aft-mcp](https://github.com/samcorky/aft-mcp) (by Sam Cork) turns the AFT API into tools an MCP client such as Claude Code can call: list boards, read cards, add cards and comments, move and promote them. It runs as a stdio subprocess and signs in as one AFT user with a personal [API token](#api-tokens).
+
+Give the agent its own API-only account with only the roles it needs: an edit role on the boards it works on, nothing global. AFT then refuses anything outside those boards, whatever the agent tries. An administrator creates the agent's token with **Create API Token** on that account in **User Management**. Make it read only if the agent only needs to look, and give it an expiry so a forgotten token stops on its own. aft-mcp exposes no delete tools, and in Claude Code you can allow the read tools (`mcp__aft__get_*`) and approve writes one at a time.
+
+Use one token per place the agent runs, named for that place. **Manage API Tokens** then shows when each was last used, and you can revoke one without stopping the others.
+
+#### Example: keeping the token off your machines
+
+aft-mcp holds the AFT token. To avoid putting it on every machine you run an agent from, run aft-mcp on a server behind SSH. Because MCP over stdio is just a command's input and output, the client can launch `ssh` instead of `python`:
+
+```
+MCP client ──stdio── ssh aft-broker prod ──SSH── server: forced command ── aft-mcp ──HTTPS── AFT
+```
+
+```json
+{ "mcpServers": { "aft": { "type": "stdio", "command": "ssh", "args": ["-T", "-o", "BatchMode=yes", "aft-broker", "prod"] } } }
+```
+
+- Each client machine has its own SSH key, locked to a forced command (`restrict,command="..."`). The command picks the AFT instance from the request, checks that key may use it, and runs aft-mcp with that instance's settings.
+- The token stays on the server, readable only by the broker account. Revoke a machine by removing its key, or the agent by revoking its token in **Manage API Tokens** (or disabling its AFT user).
+- aft-mcp runs from one pinned, reviewed commit with hash-pinned dependencies, instead of a copy on every machine.
+- Every session is an SSH login, so it is logged and can be audited.

@@ -31,6 +31,8 @@ from flask import Blueprint, request, jsonify, session, g
 from sqlalchemy.sql import func
 from database import SessionLocal
 from models import User, Role, UserRole, WebAuthnCredential
+from api_tokens import authenticate_token, bearer_token_from_header
+from basic_auth_policy import basic_auth_allowed_for, get_basic_auth_mode
 from permissions import INITIAL_ROLES
 from restore_progress import setup_restore_running
 from auth_rate_limit import (
@@ -154,6 +156,9 @@ def _password_session_fingerprint(password_hash: str) -> str:
     return hashlib.sha256(password_hash.encode('utf-8')).hexdigest()[:16]
 
 
+API_ONLY_LOGIN_MESSAGE = "This account can only use the API. It can't sign in to the web app."
+
+
 def start_user_session(user, remember_me=False, passkey_id=None):
     """Start a fresh login session for a user.
 
@@ -219,7 +224,9 @@ def _resolve_session_user(skip_email_hash_validation=False):
             User.is_approved == True
         ).first()
 
-        if not user:
+        # API-only accounts (#715) never hold a session, so one made before
+        # the flag was set ends here.
+        if not user or user.api_only:
             session.clear()
             db.close()
             return None, None
@@ -286,8 +293,12 @@ def load_user_from_session():
     Call this in app.before_request.
     
     Supports:
-    1. Session-based authentication (primary method)
-    2. HTTP Basic Authentication (for Swagger UI testing)
+    1. Personal API tokens (`Authorization: Bearer <token>`), used alone when sent
+    2. Session-based authentication (primary method)
+    3. HTTP Basic Authentication (for scripts and Swagger UI testing)
+
+    Sets g.auth_method to 'token', 'session', 'basic' or None, and g.api_token
+    to the ApiToken for token requests.
     """
     from flask import request
     
@@ -298,10 +309,36 @@ def load_user_from_session():
         request.path.startswith('/api/database/backups/restore/')
     )
 
+    g.auth_method = None
+    g.api_token = None
+
+    # A Bearer token (#714) is the only credential used when present, so a
+    # stray session cookie can't widen a read-only token, and a bad token is
+    # refused rather than falling back to the session.
+    bearer_token = bearer_token_from_header(request.headers.get('Authorization'))
+    if bearer_token is not None:
+        g.user = None
+        g.db = None
+        db = SessionLocal()
+        try:
+            user, api_token = authenticate_token(db, bearer_token)
+        except Exception as e:
+            logger.error(f"Error loading user from API token: {e}")
+            user, api_token = None, None
+        if user:
+            g.user = user
+            g.db = db
+            g.auth_method = 'token'
+            g.api_token = api_token
+        else:
+            db.close()
+        return
+
     user, db = _resolve_session_user(skip_email_hash_validation=is_restore_endpoint)
     if user and db:
         g.user = user
         g.db = db  # Make db available for the request
+        g.auth_method = 'session'
         return
     
     g.user = None
@@ -323,6 +360,12 @@ def load_user_from_session():
                     func.lower(User.username) == auth.username.lower()
                 ).first()
             
+            # The instance may limit or turn off Basic auth (#716). A refused
+            # account gets the usual 401 without its password being checked.
+            if not basic_auth_allowed_for(get_basic_auth_mode(db), user):
+                db.close()
+                return
+
             # A blocked attempt is treated like invalid credentials, so the
             # password isn't checked and the route returns its usual 401.
             account = account_key(user, auth.username)
@@ -331,6 +374,7 @@ def load_user_from_session():
                     if verify_password(auth.password, user.password_hash):
                         g.user = user
                         g.db = db
+                        g.auth_method = 'basic'
                         return
                 record_password_failure(account)
 
@@ -407,7 +451,7 @@ def login():
       401:
         description: Invalid credentials
       403:
-        description: Account disabled or pending approval
+        description: Account disabled, pending approval or API only
       429:
         description: Too many failed attempts. See the Retry-After header.
     """
@@ -471,8 +515,12 @@ def login():
                     "Your account is pending administrator approval. You will be notified when approved.",
                     403
                 )
-            
+
             clear_password_failures(account)
+
+            if user.api_only:
+                return create_error_response(API_ONLY_LOGIN_MESSAGE, 403)
+
             start_user_session(user, remember_me)
 
             # Update last login
@@ -597,7 +645,12 @@ def validate_credentials():
                 user = db.query(User).filter(
                     func.lower(User.username) == email_or_username.lower()
                 ).first()
-            
+
+            # This route only exists to test Basic auth credentials, so it
+            # follows the instance's Basic auth policy (#716).
+            if not basic_auth_allowed_for(get_basic_auth_mode(db), user):
+                return create_error_response("Invalid email/username or password", 401)
+
             account = account_key(user, email_or_username)
             retry_after = int(password_block_seconds(account))
             if retry_after:
