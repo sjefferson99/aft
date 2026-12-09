@@ -14,7 +14,7 @@ python-socketio==5.19.0
 websocket-client==1.9.2
 # Software passkey authenticator for passkey API tests (tests/soft_authenticator.py)
 cbor2==6.3.0
-cryptography==50.0.2
+cryptography==51.0.1
 # Validates API responses against /api/apispec.json (tests/test_api_spec_conformance.py)
 jsonschema==4.26.0
 
