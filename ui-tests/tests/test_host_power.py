@@ -6,6 +6,7 @@ HOST_POWER_CONTROL on, and nothing is ever asked of a real host.
 import json
 
 import pytest
+from playwright.sync_api import expect
 
 pytestmark = pytest.mark.ui
 
@@ -56,8 +57,8 @@ def test_host_section_hidden_when_not_enabled(logged_in_page):
     calls = _mock_host_api(page, status=404)
     _open_settings(page)
 
-    page.wait_for_function("() => document.getElementById('basic-auth-mode').value !== ''")
-    page.wait_for_timeout(500)
+    # The security controls are enabled once the settings page has loaded.
+    expect(page.locator("#basic-auth-save-btn")).to_be_enabled(timeout=8000)
     assert any(call["method"] == "GET" for call in calls)
     assert page.locator("#host-power-panel").is_hidden()
 
