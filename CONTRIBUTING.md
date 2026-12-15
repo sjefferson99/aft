@@ -670,6 +670,25 @@ cd ui-tests
 pytest -v
 ```
 
+### Continuous Integration
+
+Every pull request to `main`, and every push to `main`, runs [`.github/workflows/tests.yml`](.github/workflows/tests.yml) on GitHub-hosted runners. Each job starts a fresh `compose.yml` stack with new random secrets and an empty database (`scripts/ci/start-test-stack.sh`), so results don't depend on leftover data.
+
+| Check | What it runs |
+|-------|--------------|
+| `checks` | Python and JavaScript syntax checks, and the Raspberry Pi script tests |
+| `ui-tests` | The Playwright suite in `ui-tests/` |
+| `api-tests` | The backend suite in `server/tests`, without the slow tests |
+
+The slow tests (`@pytest.mark.slow`) also run when:
+- the PR has the `slow-tests` label (add it for changes to backups, notifications or the schedulers)
+- someone runs the workflow by hand from the Actions tab with **Include slow tests** ticked
+- the weekly scheduled run starts (Mondays at 03:00 UTC)
+
+When a job fails, open its run summary and download the `*-results` artifact. It holds the JUnit report, the container logs, and Playwright traces and screenshots for failed UI tests. To open a trace, run `playwright show-trace <file>.zip`.
+
+CI doesn't replace running the relevant tests locally while you work. It's the final check before merge.
+
 ## UI/E2E Testing Requirements
 
 Changes that touch `www/` (HTML/CSS/JS) must include a Playwright UI test

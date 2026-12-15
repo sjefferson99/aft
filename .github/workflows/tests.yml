@@ -1,0 +1,174 @@
+name: Tests
+
+# Runs the checks, the UI tests and the backend tests against a fresh
+# compose.yml stack on GitHub-hosted runners (#466).
+#
+# The slow backend tests (@pytest.mark.slow) are skipped unless:
+# - the run is started by hand with "Include slow tests" ticked,
+# - the pull request has the "slow-tests" label, or
+# - it is the weekly scheduled run.
+on:
+  pull_request:
+    branches: [main]
+    # "labeled" lets adding the slow-tests label start a run that includes them.
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly full run, slow tests included: Monday 03:00 UTC.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      include_slow:
+        description: "Include slow tests"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Adding any other label (Dependabot adds several when it opens a PR) gets a
+  # group of its own, so it can't cancel the real run. Its jobs then skip.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    (github.event.action == 'labeled' && github.event.label.name != 'slow-tests')
+    && format('-label-{0}', github.run_id) || '' }}
+  # Cancel superseded PR runs, but let every run on main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  checks:
+    name: checks
+    # Adding any label other than slow-tests shouldn't re-run the suites.
+    if: github.event.action != 'labeled' || github.event.label.name == 'slow-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Python syntax
+        run: python -m compileall -q server contrib scripts ui-tests
+
+      - name: JavaScript syntax
+        run: |
+          find www -name '*.js' -print0 | xargs -0 -n1 node --check
+
+      - name: Raspberry Pi script tests
+        run: |
+          python -m pip install "$(grep '^pytest==' server/requirements-dev.txt)"
+          python -m pytest -q contrib/raspberry-pi/tests
+
+  ui-tests:
+    name: ui-tests
+    if: github.event.action != 'labeled' || github.event.label.name == 'slow-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ui-tests/requirements-dev.txt
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r ui-tests/requirements-dev.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Start the stack
+        run: scripts/ci/start-test-stack.sh
+
+      - name: Run UI tests
+        working-directory: ui-tests
+        run: >
+          python -m pytest -q
+          --junitxml=../test-results/ui-tests.xml
+          --tracing retain-on-failure
+          --screenshot only-on-failure
+          --output ../test-results/playwright
+
+      - name: Save container logs
+        if: failure()
+        run: |
+          mkdir -p test-results
+          docker compose logs --no-color > test-results/compose.log 2>&1
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-tests-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  api-tests:
+    name: api-tests
+    if: github.event.action != 'labeled' || github.event.label.name == 'slow-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      INCLUDE_SLOW: >-
+        ${{ github.event_name == 'schedule'
+        || inputs.include_slow == true
+        || contains(github.event.pull_request.labels.*.name, 'slow-tests') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            server/requirements.txt
+            server/requirements-dev.txt
+
+      # requirements.txt as well: some unit tests import the app on the host.
+      - name: Install test dependencies
+        run: python -m pip install -r server/requirements.txt -r server/requirements-dev.txt
+
+      - name: Start the stack
+        run: scripts/ci/start-test-stack.sh
+
+      - name: Run backend tests
+        working-directory: server
+        run: |
+          markers=(-m "not slow")
+          if [ "$INCLUDE_SLOW" = "true" ]; then
+            markers=()
+            echo "Including slow tests."
+          else
+            echo "Skipping slow tests."
+          fi
+          python -m pytest -q "${markers[@]}" --junitxml=../test-results/api-tests.xml
+
+      - name: Save container logs
+        if: failure()
+        run: |
+          mkdir -p test-results
+          docker compose logs --no-color > test-results/compose.log 2>&1
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: api-tests-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
