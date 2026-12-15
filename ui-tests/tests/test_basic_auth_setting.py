@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 import requests
+from playwright.sync_api import expect
 
 UI_BASE_URL = os.getenv("PYTEST_UI_BASE_URL", "http://localhost")
 
@@ -54,9 +55,10 @@ def test_admin_changes_basic_auth_mode(logged_in_page, api_session, ui_base_url,
 
     page.locator("#security-settings-panel").wait_for(state="visible", timeout=8000)
     select = page.locator("#basic-auth-mode")
-    page.wait_for_function(
-        "() => document.getElementById('basic-auth-mode').value === 'all'", timeout=8000
-    )
+    # The controls stay disabled until the saved mode has loaded; before that
+    # the select shows its first option, which isn't the stored value.
+    expect(select).to_be_enabled(timeout=8000)
+    expect(select).to_have_value("all")
     assert select.get_attribute("aria-describedby") == "basic-auth-help"
 
     select.select_option("api_only_users")
@@ -67,9 +69,23 @@ def test_admin_changes_basic_auth_mode(logged_in_page, api_session, ui_base_url,
     assert saved["mode"] == "api_only_users"
 
     page.reload()
-    page.wait_for_function(
-        "() => document.getElementById('basic-auth-mode').value === 'api_only_users'", timeout=8000
+    expect(select).to_be_enabled(timeout=8000)
+    expect(select).to_have_value("api_only_users")
+
+
+def test_basic_auth_controls_stay_disabled_until_mode_loads(logged_in_page):
+    """A choice made before the saved mode arrives would be overwritten by it."""
+    page = logged_in_page
+    page.context.route(
+        "**/api/settings/basic-auth",
+        lambda route: route.abort() if route.request.method == "GET" else route.continue_(),
     )
+    page.goto("/settings.html")
+    page.locator("#security-settings-panel").wait_for(state="visible", timeout=8000)
+
+    expect(page.locator("#basic-auth-status.error")).to_be_visible(timeout=8000)
+    expect(page.locator("#basic-auth-mode")).to_be_disabled()
+    expect(page.locator("#basic-auth-save-btn")).to_be_disabled()
 
 
 def test_security_section_hidden_without_system_admin(page, branding_user):
