@@ -678,7 +678,7 @@ Every pull request to `main`, and every push to `main`, runs [`.github/workflows
 |-------|--------------|
 | `checks` | Python and JavaScript syntax checks, and the Raspberry Pi script tests |
 | `ui-tests` | The Playwright suite in `ui-tests/` |
-| `api-tests` | The backend suite in `server/tests`, without the slow tests |
+| `api-tests` | The backend suite in `server/tests`, without the slow tests. It then turns on host power control (`HOST_POWER_CONTROL`) and runs the host power tests again, so the feature's on and off cases are both tested |
 
 The slow tests (`@pytest.mark.slow`) also run when:
 - the PR has the `slow-tests` label (add it for changes to backups, notifications or the schedulers)
