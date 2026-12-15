@@ -158,6 +158,23 @@ jobs:
           fi
           python -m pytest -q "${markers[@]}" --junitxml=../test-results/api-tests.xml
 
+      # Host restart and shut down (#726) is off above, so its enabled-case
+      # tests skipped. Turn it on and run just those. Nothing acts on the
+      # request file in CI, and the tests cancel what they ask for.
+      - name: Restart the server with host power control on
+        run: |
+          sed -i 's/^HOST_POWER_CONTROL=.*/HOST_POWER_CONTROL=true/' .env
+          docker compose up -d server
+          scripts/ci/wait-for-stack.sh
+
+      - name: Run host power tests
+        working-directory: server
+        run: >
+          python -m pytest -q
+          tests/test_api_host_power.py
+          tests/test_api_spec_conformance.py::TestSpecConformance::test_host_power_status_matches_spec
+          --junitxml=../test-results/api-tests-host-power.xml
+
       - name: Save container logs
         if: failure()
         run: |

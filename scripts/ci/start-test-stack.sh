@@ -45,16 +45,4 @@ chmod a+rwx backups host-control
 
 docker compose up -d --build
 
-echo "Waiting for http://localhost to return 200..."
-for _ in $(seq 1 90); do
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/api/auth/setup/status)" = "200" ]; then
-    echo "Stack is ready."
-    exit 0
-  fi
-  sleep 2
-done
-
-echo "Stack did not become ready in time." >&2
-docker compose ps >&2
-docker compose logs --no-color --tail 100 >&2
-exit 1
+scripts/ci/wait-for-stack.sh
