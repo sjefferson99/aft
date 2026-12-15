@@ -39,6 +39,10 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
+  # The CI stack listens on 8080/8443 (see scripts/ci/start-test-stack.sh).
+  PYTEST_API_BASE_URL: http://localhost:8080
+  PYTEST_API_HTTPS_BASE_URL: https://localhost:8443
+  PYTEST_UI_BASE_URL: http://localhost:8080
 
 jobs:
   checks:
