@@ -101,8 +101,10 @@ def test_tapping_a_column_does_not_outline_it(logged_in_page, two_column_board):
     page.goto(f"/board.html?id={data['board']['id']}")
     to_id = str(data["columns"][1]["id"])
     header = page.locator(f'.column[data-column-id="{to_id}"] .column-header')
-    header.scroll_into_view_if_needed()
+    # Wait first: scrolling the header from the first render fails if the
+    # board renders again before the scroll (seen in CI).
     header.wait_for(state="visible", timeout=8000)
+    header.scroll_into_view_if_needed()
     # Chromium's touch emulation reports a mouse over the target before the
     # touch, so this also checks touch boards ignore mouse hover. Its mouse
     # may already rest on a column, so only check that the tap doesn't move
