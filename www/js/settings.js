@@ -26,6 +26,7 @@ class Settings {
     this.basicAuthSaveBtn = document.getElementById('basic-auth-save-btn');
     this.basicAuthStatus = document.getElementById('basic-auth-status');
     this.canManageSecurity = false;
+    this.basicAuthLoaded = false;
     this.hostPowerPanel = document.getElementById('host-power-panel');
     this.hostRebootBtn = document.getElementById('host-reboot-btn');
     this.hostPoweroffBtn = document.getElementById('host-poweroff-btn');
@@ -81,6 +82,9 @@ class Settings {
       await this.loadGlobalBoards();
     }
     this.attachEventListeners();
+    // Enabled only now, so a choice made before the saved mode arrived
+    // can't be overwritten by it, and Save has its click handler.
+    this.setBasicAuthControlsEnabled(this.basicAuthLoaded);
   }
 
   initializeGlobalSettingsVisibility() {
@@ -383,6 +387,15 @@ class Settings {
     }
   }
 
+  setBasicAuthControlsEnabled(enabled) {
+    if (this.basicAuthSelect) {
+      this.basicAuthSelect.disabled = !enabled;
+    }
+    if (this.basicAuthSaveBtn) {
+      this.basicAuthSaveBtn.disabled = !enabled;
+    }
+  }
+
   async loadBasicAuthMode() {
     if (!this.canManageSecurity || !this.basicAuthSelect) {
       return;
@@ -397,6 +410,7 @@ class Settings {
         throw new Error(data.message || 'Failed to load the Basic auth setting');
       }
       this.basicAuthSelect.value = data.mode;
+      this.basicAuthLoaded = true;
     } catch (error) {
       if (error.name === 'AbortError') {
         this.showBasicAuthStatus('Loading timed out. Please refresh the page.', 'error');

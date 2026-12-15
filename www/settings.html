@@ -118,12 +118,12 @@
             <p class="setting-help" id="basic-auth-help">Scripts can send an email and password with every API request. That skips the sign-in page, so it also skips anything that only protects sign-in. Limit it to API-only accounts, or turn it off and use API tokens instead. Signing in to the web app and API tokens are not affected.</p>
 
             <div class="theme-selector-with-submit">
-              <select id="basic-auth-mode" class="setting-select" aria-describedby="basic-auth-help">
+              <select id="basic-auth-mode" class="setting-select" aria-describedby="basic-auth-help" disabled>
                 <option value="all">All accounts</option>
                 <option value="api_only_users">API-only accounts</option>
                 <option value="off">Off</option>
               </select>
-              <button id="basic-auth-save-btn" class="btn btn-primary" type="button">Save</button>
+              <button id="basic-auth-save-btn" class="btn btn-primary" type="button" disabled>Save</button>
             </div>
 
             <div id="basic-auth-status" class="settings-status" role="status" aria-live="polite"></div>
