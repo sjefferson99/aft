@@ -158,6 +158,8 @@ Non-obvious behaviour that is easy to break:
 
 ## Dependabot PR processing
 
+CI (`.github/workflows/tests.yml`, #466) runs the checks, the UI tests and the non-slow backend tests on every PR. Each run starts with a fresh database. If all three checks pass on a Dependabot PR, it can be merged without re-running the tests locally, but only once the user OKs the merge. Dependabot rebases the remaining PRs after each merge, so wait for CI to pass again before merging the next. Label the PR `slow-tests` if the bump could affect backups, notifications or the schedulers. A PR that existed before the workflow did needs `@dependabot rebase` to get a run. Use the local steps below when CI can't settle it, such as a failure that may be a flaky test, or a bump CI doesn't exercise.
+
 1. List open PRs: `gh pr list --author app/dependabot`.
 2. Create a local branch from `origin/main` and merge each dependabot branch into it.
    - Dependabot pins in `server/requirements.txt` sit on adjacent lines, so expect content conflicts.
