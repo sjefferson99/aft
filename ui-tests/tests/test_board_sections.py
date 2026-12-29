@@ -428,6 +428,8 @@ def test_each_lane_adds_a_section_at_its_bottom(logged_in_page, api_session, ui_
     )
 
     assert buttons.first.inner_text() == "+ Add Section"
+    # Adding is refused until the header's first health check has finished.
+    page.wait_for_function("() => window.header?.dbConnected", timeout=8000)
     page.locator('.section-lane[data-lane="1"] .section-lane-add-column-btn').click()
     assert page.locator("#add-column-modal h2").inner_text() == "Add New Section"
     page.locator("#add-column-modal #column-name").fill("Below doing")

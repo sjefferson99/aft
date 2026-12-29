@@ -48,6 +48,8 @@ class BackupScheduler:
     def __init__(self):
         self.running = False
         self.thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()  # Wakes the loop from its sleep when stopping
+        self._retry_lock = threading.Lock()  # Status requests can call the retry at the same time
         self.last_backup_time: Optional[datetime] = None
         self.backup_dir = Path("/app/backups")
         self.lock_file = Path("/tmp/aft_backup_scheduler.lock")
@@ -151,6 +153,7 @@ class BackupScheduler:
             # Disable backups if settings are invalid
             self._disable_backups_due_to_invalid_settings(str(e))
             
+        self._stop_event.clear()
         self.running = True
         self.thread = threading.Thread(target=self._run_scheduler, daemon=True)
         self.thread.start()
@@ -162,6 +165,18 @@ class BackupScheduler:
         This method can be called periodically (e.g., from API status endpoint)
         to check if permissions have been fixed and restart the scheduler.
         """
+        with self._retry_lock:
+            return self._retry_start()
+
+    def _retry_start(self):
+        """Do the work of retry_start_if_permission_fixed, one caller at a time."""
+        # A live thread doesn't need restarting. A restore deletes the lock file
+        # while the thread sleeps, so a missing lock doesn't mean it has stopped.
+        if self.thread is not None and self.thread.is_alive():
+            if self.running and not self.lock_file.exists():
+                self._update_heartbeat()
+            return False
+
         # Check if scheduler is actually running by checking lock file
         is_actually_running = False
         if self.lock_file.exists():
@@ -216,6 +231,7 @@ class BackupScheduler:
     def stop(self):
         """Stop the backup scheduler thread."""
         self.running = False
+        self._stop_event.set()
         if self.thread:
             self.thread.join(timeout=5)
         
@@ -788,7 +804,7 @@ class BackupScheduler:
                         )
                     self.permission_error = error_msg
                     # Skip backup if we can't write
-                    time.sleep(60)
+                    self._stop_event.wait(60)
                     continue
                 
                 # Permissions are OK, clear any previous error
@@ -836,12 +852,12 @@ class BackupScheduler:
                     self._check_and_notify_overdue(settings)
                 
                 # Sleep for 1 minute before next check
-                time.sleep(60)
+                self._stop_event.wait(60)
                 
             except Exception as e:
                 import traceback
                 logger.error(f"Error in backup scheduler loop: {str(e)}\n{traceback.format_exc()}")
-                time.sleep(60)  # Sleep before retrying
+                self._stop_event.wait(60)  # Sleep before retrying
                 
         self._scheduler_loop_running = False
         logger.info("Backup scheduler loop stopped")

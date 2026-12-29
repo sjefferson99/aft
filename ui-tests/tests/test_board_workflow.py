@@ -2,11 +2,19 @@
 import pytest
 
 
+def _wait_until_connected(page):
+    """Wait for the header's first health check; adding is refused until then."""
+    page.wait_for_function(
+        "() => window.boardManager?.hasLoadedBoardData && window.header?.dbConnected", timeout=8000
+    )
+
+
 @pytest.mark.ui
 def test_add_column_to_board(logged_in_page, board):
     """Adding a column through the modal renders it on the board."""
     page = logged_in_page
     page.goto(f"/board.html?id={board['id']}")
+    _wait_until_connected(page)
 
     # Either the empty-state button or the inline "+ Add Column" button is
     # present depending on whether any columns already exist.
@@ -51,6 +59,7 @@ def test_column_insert_button_adds_column_in_the_gap(logged_in_page, api_session
     _create_columns(api_session, ui_base_url, board, ["A", "B"])
     page = logged_in_page
     page.goto(f"/board.html?id={board['id']}")
+    _wait_until_connected(page)
 
     page.locator(".column-insert-btn").click()
     _submit_new_column(page, "Between")
@@ -109,6 +118,7 @@ def test_c_shortcut_adds_column_nearest_mouse(
     page = logged_in_page
     page.goto(f"/board.html?id={board['id']}")
     _column_named(page, "A").wait_for(state="visible", timeout=5000)
+    _wait_until_connected(page)
 
     _hover_column_side(page, hover_column, side)
     page.keyboard.press("c")

@@ -34,6 +34,8 @@ def _column_names(api_session, ui_base_url, board_id):
 
 
 def _add_below(page, column_id, name):
+    # Adding is refused until the header's first health check has finished.
+    page.wait_for_function("() => window.header?.dbConnected", timeout=8000)
     page.locator(f'.column[data-column-id="{column_id}"] .column-add-column-btn').click()
     page.locator("#add-column-modal #column-name").fill(name)
     page.locator("#add-column-modal").get_by_role("button", name="Create Column").click()
